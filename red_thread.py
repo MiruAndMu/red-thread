@@ -2,11 +2,16 @@
 """
 Red Thread — Give your AI agent a sense for the music you live with.
 
-A lightweight Last.fm polling daemon that gives AI agents awareness of what
-their user is listening to. No UI, no app — just a state file your agent reads.
+A lightweight polling daemon that gives AI agents awareness of what their user
+is listening to on Spotify. No UI, no app — just a state file your agent reads.
+
+Source (2026-12-01 onward): ListenBrainz's free public API, fed by ListenBrainz's
+own Spotify connection. Last.fm API keys require Last.fm Pro from 2026-12-01, so
+Last.fm is kept only as an optional source for people who have Pro.
 
 Features:
-  - Real-time "now playing" detection via Last.fm scrobbles
+  - "Now playing" detection (live while Spotify is playing; ListenBrainz's
+    history itself arrives about an hour behind)
   - Session detection (start/end/track changes)
   - Novelty scoring — rates sessions by how interesting they are so your
     agent knows when to bring it up and when to stay quiet
@@ -18,12 +23,14 @@ Usage:
     python red_thread.py                  # Run as daemon (poll every 15s)
     python red_thread.py --once           # Single poll, print result, exit
     python red_thread.py --status         # Print current state
-    python red_thread.py --test           # Test API connection
+    python red_thread.py --test           # Test the listening source
     python red_thread.py --config         # Print current configuration
 
 Environment:
-    LASTFM_API_KEY      — Last.fm API key (required)
-    LASTFM_USERNAME     — Last.fm username to poll (required)
+    RED_THREAD_SOURCE   — "listenbrainz" (default) or "lastfm"
+    LISTENBRAINZ_USERNAME — ListenBrainz username (required for listenbrainz; no API key needed)
+    LASTFM_API_KEY      — Last.fm API key (lastfm source only; needs Last.fm Pro from 2026-12-01)
+    LASTFM_USERNAME     — Last.fm username (lastfm source only)
     REDTHREAD_DIR       — Directory for state/history files (default: ./data)
     POLL_INTERVAL       — Seconds between polls (default: 15)
     SESSION_GAP         — Seconds of silence before new session (default: 1800)
@@ -57,6 +64,8 @@ HISTORY_FILE = REDTHREAD_DIR / "listening_history.json"
 LOG_FILE = REDTHREAD_DIR / "red_thread.log"
 
 LASTFM_ENDPOINT = "https://ws.audioscrobbler.com/2.0/"
+LISTENBRAINZ_API = "https://api.listenbrainz.org/1/user"
+SOURCE = os.environ.get("RED_THREAD_SOURCE", "listenbrainz").strip().lower()
 POLL_INTERVAL = int(os.environ.get("POLL_INTERVAL", 15))
 
 # Session mode: "session" (default) groups by listening gaps,
@@ -97,40 +106,53 @@ def _load_genius_token() -> str:
 
 # ─── Credentials ────────────────────────────────────────────────────────────
 
-def load_credentials() -> dict:
-    """Load Last.fm credentials from environment or config file.
-
-    Priority:
-      1. Environment variables (LASTFM_API_KEY, LASTFM_USERNAME)
-      2. Config file at REDTHREAD_DIR/config.json
-      3. Config file at ./config.json
-    """
-    api_key = os.environ.get("LASTFM_API_KEY", "")
-    username = os.environ.get("LASTFM_USERNAME", "")
-
-    if api_key and username:
-        return {"api_key": api_key, "username": username}
-
-    # Try config files
+def _read_config() -> dict:
     for config_path in [REDTHREAD_DIR / "config.json", Path("./config.json")]:
         if config_path.exists():
             with open(config_path) as f:
-                config = json.load(f)
-            api_key = api_key or config.get("api_key", "")
-            username = username or config.get("username", "")
-            if api_key and username:
-                return {"api_key": api_key, "username": username}
+                return json.load(f)
+    return {}
 
-    print("Error: Last.fm credentials not found.")
+
+def load_credentials() -> dict:
+    """Load the listening source's settings from environment or config file.
+
+    Priority:
+      1. Environment variables
+      2. Config file at REDTHREAD_DIR/config.json
+      3. Config file at ./config.json
+
+    ListenBrainz (default) needs only a username: reading public listens takes no API key.
+    Last.fm needs an API key and username, and from 2026-12-01 the key's owner needs Last.fm Pro.
+    """
+    config = _read_config()
+    source = os.environ.get("RED_THREAD_SOURCE") or config.get("source") or SOURCE
+    source = source.strip().lower()
+
+    if source == "listenbrainz":
+        username = os.environ.get("LISTENBRAINZ_USERNAME") or config.get("listenbrainz_username", "")
+        if username:
+            return {"source": "listenbrainz", "api_key": "", "username": username}
+        print("Error: ListenBrainz username not found.")
+        print()
+        print("  1. Make a free account at https://listenbrainz.org")
+        print("  2. Connect Spotify: https://listenbrainz.org/settings/music-services/details/")
+        print("  3. Then either:")
+        print("       export LISTENBRAINZ_USERNAME='your_listenbrainz_username'")
+        print('     or put {"source": "listenbrainz", "listenbrainz_username": "..."} in data/config.json')
+        sys.exit(1)
+
+    api_key = os.environ.get("LASTFM_API_KEY") or config.get("api_key", "")
+    username = os.environ.get("LASTFM_USERNAME") or config.get("username", "")
+    if api_key and username:
+        return {"source": "lastfm", "api_key": api_key, "username": username}
+
+    print("Error: Last.fm credentials not found (RED_THREAD_SOURCE=lastfm).")
     print()
-    print("Option 1 — Environment variables:")
     print("  export LASTFM_API_KEY='your_key'")
     print("  export LASTFM_USERNAME='your_username'")
-    print()
-    print("Option 2 — Config file (data/config.json):")
-    print('  {"api_key": "your_key", "username": "your_username"}')
-    print()
-    print("Get your API key at: https://www.last.fm/api/account/create")
+    print("Note: from 2026-12-01 Last.fm API keys require Last.fm Pro. Without Pro, use the")
+    print("default ListenBrainz source instead (RED_THREAD_SOURCE=listenbrainz).")
     sys.exit(1)
 
 
@@ -238,10 +260,48 @@ def match_catalog(track_name: str, artist_name: str) -> dict | None:
     return None
 
 
-# ─── Last.fm API ─────────────────────────────────────────────────────────────
+# ─── Listening sources (ListenBrainz default, Last.fm optional) ─────────────────────────────────────────────────────────────
+
+def _lb_get(path: str, params: dict | None = None) -> dict:
+    headers = {"User-Agent": USER_AGENT}
+    resp = requests.get(f"{LISTENBRAINZ_API}/{path}", params=params or {}, headers=headers, timeout=10)
+    resp.raise_for_status()
+    try:
+        return resp.json().get("payload", {})
+    except ValueError as exc:  # ListenBrainz occasionally answers with an empty body; the poll just retries
+        raise RuntimeError("ListenBrainz returned a non-JSON reply") from exc
+
+
+def _lb_to_raw(listen: dict, playing_now: bool) -> dict:
+    """Shape a ListenBrainz listen like a Last.fm track so parse_track() and poll() stay the same."""
+    meta = listen.get("track_metadata", {}) or {}
+    raw = {
+        "name": meta.get("track_name", ""),
+        "artist": {"#text": meta.get("artist_name", "")},
+        "album": {"#text": meta.get("release_name", "") or ""},
+        "url": (meta.get("additional_info", {}) or {}).get("origin_url", "") or "",
+    }
+    if playing_now:
+        raw["@attr"] = {"nowplaying": "true"}
+    elif listen.get("listened_at"):
+        raw["date"] = {"uts": str(listen["listened_at"])}
+    return raw
+
+
+def fetch_listenbrainz_tracks(username: str, limit: int = 10) -> list[dict]:
+    """Now-playing first (if any), then recent listens, newest first: the order Last.fm returns."""
+    tracks = []
+    for listen in _lb_get(f"{username}/playing-now").get("listens", [])[:1]:
+        tracks.append(_lb_to_raw(listen, playing_now=True))
+    for listen in _lb_get(f"{username}/listens", {"count": limit}).get("listens", []):
+        tracks.append(_lb_to_raw(listen, playing_now=False))
+    return tracks
+
 
 def fetch_recent_tracks(api_key: str, username: str, limit: int = 10) -> list[dict]:
-    """Fetch recent tracks from Last.fm API."""
+    """Fetch recent tracks from the active source (ListenBrainz by default, Last.fm optional)."""
+    if not api_key:  # ListenBrainz needs no key; Last.fm always has one
+        return fetch_listenbrainz_tracks(username, limit)
     params = {
         "method": "user.getrecenttracks",
         "user": username,
@@ -923,6 +983,9 @@ def poll(api_key: str, username: str, state: dict) -> dict:
         return state
 
     if current["now_playing"]:
+        # Idle time is measured from the last time a track was SEEN playing, not from the newest
+        # scrobble: ListenBrainz history arrives ~1 h late, which would end sessions on every blink.
+        state["last_seen_playing_epoch"] = now
         track_key = f"{current['artist']} - {current['track']}"
         prev_key = None
         if state.get("now_playing"):
@@ -967,19 +1030,22 @@ def poll(api_key: str, username: str, state: dict) -> dict:
 
     else:
         if state["session_active"]:
-            last_track_time = current.get("timestamp", 0)
-            if last_track_time and (now - last_track_time) > IDLE_TIMEOUT:
+            last_seen = state.get("last_seen_playing_epoch")
+            if last_seen is None:  # older state files: fall back to the scrobble time
+                last_seen = current.get("timestamp", 0) or now
+            if (now - last_seen) > IDLE_TIMEOUT:
+                last_heard = state.get("now_playing") or current  # the last track actually heard live
                 state["session_active"] = False
                 add_event(state, "session_end", {
                     "duration_tracks": state.get("session_tracks", 0),
-                    "last_track": current["track"],
-                    "last_artist": current["artist"],
+                    "last_track": last_heard.get("track", ""),
+                    "last_artist": last_heard.get("artist", ""),
                 })
                 # Save ending context for continuation detection
-                state["_prev_session_end_artist"] = current["artist"]
-                state["_prev_session_end_album"] = current.get("album", "")
+                state["_prev_session_end_artist"] = last_heard.get("artist", "")
+                state["_prev_session_end_album"] = last_heard.get("album", "")
                 state["now_playing"] = None
-                state["last_track"] = current
+                state["last_track"] = last_heard
 
     return state
 
@@ -1089,7 +1155,7 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python red_thread.py --test       Test your Last.fm connection
+  python red_thread.py --test       Test your listening source
   python red_thread.py --once       See what's playing right now
   python red_thread.py              Run as background daemon
   python red_thread.py --status     Check session state
@@ -1099,7 +1165,7 @@ Your agent reads data/listening_state.json to know what's playing.
     )
     parser.add_argument("--once", action="store_true", help="Single poll, print result, exit")
     parser.add_argument("--status", action="store_true", help="Print current listening state")
-    parser.add_argument("--test", action="store_true", help="Test Last.fm API connection")
+    parser.add_argument("--test", action="store_true", help="Test the listening source")
     parser.add_argument("--config", action="store_true", help="Print current configuration")
     args = parser.parse_args()
 
@@ -1112,6 +1178,7 @@ Your agent reads data/listening_state.json to know what's playing.
         print("Red Thread — Configuration")
         print()
         print("  Core:")
+        print(f"    Listening source:   {SOURCE} (Spotify via ListenBrainz by default)")
         print(f"    Data directory:     {REDTHREAD_DIR}")
         print(f"    Poll interval:      {POLL_INTERVAL}s")
         print(f"    Session mode:       {SESSION_MODE}")
@@ -1183,7 +1250,7 @@ Your agent reads data/listening_state.json to know what's playing.
     creds = load_credentials()
 
     if args.test:
-        print(f"Testing Last.fm API for user: {creds['username']}...")
+        print(f"Testing {creds['source']} for user: {creds['username']}...")
         try:
             tracks = fetch_recent_tracks(creds["api_key"], creds["username"], limit=3)
             print(f"Connected! Found {len(tracks)} recent tracks:")

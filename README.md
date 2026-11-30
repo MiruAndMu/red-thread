@@ -2,7 +2,7 @@
 
 **Give your AI agent a sense for the music you live with.**
 
-A lightweight daemon that polls Last.fm for what your user is listening to and writes a simple JSON state file. Your AI agent reads the file and gains ambient awareness of their human's music — what's playing, when sessions start and end, and whether something is worth bringing up in conversation.
+A lightweight daemon that watches what your user is listening to on **Spotify** (read through [ListenBrainz](https://listenbrainz.org)'s free public API) and writes a simple JSON state file. Your AI agent reads the file and gains ambient awareness of their human's music — what's playing, when sessions start and end, and whether something is worth bringing up in conversation.
 
 No app. No interface. No database. Just a Python script, a state file, and an agent that pays attention.
 
@@ -16,14 +16,17 @@ The goal isn't for your agent to comment on every song — it's for them to *kno
 
 **The novelty scorer** is the key piece. It rates every session from 0-100 based on how interesting it is — new artists, session length, variety, repeat patterns. Your agent uses that score to decide: *is this worth bringing up, or do I just quietly know?*
 
+> **December 2026 change:** from **December 1, 2026**, Last.fm API keys require **Last.fm Pro**. Red Thread now reads **ListenBrainz** by default: free, open source, run by the nonprofit MetaBrainz, and no API key needed. Last.fm still works as an optional source if you have Pro. To upgrade an existing setup, see [Moving from Last.fm](#moving-from-lastfm-existing-setups).
+
 ---
 
 ## What It Costs
 
 | Component | Cost | Notes |
 |-----------|------|-------|
-| **Last.fm API** | Free | No paid tier needed. Just an API key. |
-| **Last.fm account** | Free | Connect your Spotify/YouTube Music/etc. for scrobbling |
+| **ListenBrainz account** | Free | Connect your Spotify once in ListenBrainz's settings. Reading your public listens needs no API key. |
+| **Spotify** | Free or Premium | Red Thread is built and tested for Spotify listening. |
+| **Last.fm (optional)** | Last.fm Pro | Only if you prefer Last.fm as the source: from 2026-12-01 its API keys need Pro. |
 | **Python + requests** | Free | Only dependency. No frameworks, no build tools. |
 | **The daemon** | Free | Runs on any machine — Mac, Linux, Windows, Raspberry Pi, Docker |
 | **Your AI agent** | Your existing sub | Works with whatever agent you already use (Claude, GPT, Gemini, local models, etc.) |
@@ -32,43 +35,40 @@ The goal isn't for your agent to comment on every song — it's for them to *kno
 
 Your agent is the only thing that costs money, and you're already paying for that. This just gives it a new sense.
 
-### Future Phases (also free)
+### Future Phases
 
 | Phase | What It Adds | Cost |
 |-------|-------------|------|
-| **Spotify enrichment** | Audio features (energy, valence, tempo, danceability) | Free — Spotify Client Credentials flow, no paid tier |
+| **Spotify enrichment** | Audio features (energy, valence, tempo, danceability) | Needs your own Spotify developer app; under Spotify's 2026 rules the app's owner needs Premium |
 | **Lyrics integration** | Song lyrics for thematic context | Free — Genius API free tier |
 
-We built our own setup on entirely free tiers. If that changes, we'll document it.
+We built our own setup on free tiers. When that changed (Last.fm, December 2026), we documented it here.
 
 ---
 
 ## How It Works
 
 ```
-Spotify / YouTube Music / etc.
-    ↓ (auto-scrobbles)
-  Last.fm
-    ↓ (poll every 15s)
+Spotify
+    ↓ (ListenBrainz's own Spotify connection)
+  ListenBrainz
+    ↓ (poll every 15s: "playing now" + recent listens)
   red_thread.py
     ↓ (writes)
   data/listening_state.json ← your agent reads this
 ```
 
-Last.fm is the bridge. It catches scrobbles from Spotify, YouTube Music, Apple Music, local players — anything that scrobbles. One API, all platforms.
+ListenBrainz is the bridge. Once your Spotify is connected there, Red Thread can see **what's playing right now** (live) and **what you played** (your listen history, which usually arrives **about an hour behind**). Red Thread is a **Spotify listener's** tool: ListenBrainz can take listens from other places too, but this is what we've built and tested, so it's all we claim.
 
 ---
 
 ## Quick Start
 
-### 1. Get a Last.fm API Key
+### 1. Make a ListenBrainz account and connect Spotify
 
-1. Create a Last.fm account at [last.fm/join](https://www.last.fm/join) (or log in)
-2. Connect your Spotify/music service: [last.fm/settings/applications](https://www.last.fm/settings/applications)
-3. Create an API application at [last.fm/api/account/create](https://www.last.fm/api/account/create)
-   - App name: anything (e.g., "Red Thread")
-   - Callback URL: leave blank
-4. Copy your **API Key**
+1. Create a free account at [listenbrainz.org](https://listenbrainz.org) (it uses a MusicBrainz login).
+2. Connect Spotify in your ListenBrainz settings: [listenbrainz.org/settings/music-services/details](https://listenbrainz.org/settings/music-services/details/).
+3. Note your **ListenBrainz username**. That's all Red Thread needs: reading public listens takes no API key.
 
 ### 2. Install & Configure
 
@@ -78,13 +78,22 @@ cd red-thread
 pip install requests
 
 # Option A: Environment variables
-export LASTFM_API_KEY='your_api_key'
-export LASTFM_USERNAME='your_lastfm_username'
+export LISTENBRAINZ_USERNAME='your_listenbrainz_username'
 
 # Option B: Config file
 mkdir -p data
-echo '{"api_key": "your_key", "username": "your_username"}' > data/config.json
+echo '{"source": "listenbrainz", "listenbrainz_username": "your_username"}' > data/config.json
 ```
+
+<details>
+<summary>Using Last.fm instead (needs Last.fm Pro from 2026-12-01)</summary>
+
+```bash
+export RED_THREAD_SOURCE=lastfm
+export LASTFM_API_KEY='your_api_key'          # create one at last.fm/api/account/create
+export LASTFM_USERNAME='your_lastfm_username'
+```
+</details>
 
 ### 3. Test
 
@@ -92,7 +101,7 @@ echo '{"api_key": "your_key", "username": "your_username"}' > data/config.json
 python red_thread.py --test
 ```
 
-You should see your recent tracks. Play something on Spotify and run it again to confirm "now playing" detection.
+You should see your recent tracks. (On a brand-new ListenBrainz account the list can be empty for the first hour or so, because history arrives late.) Then play something on Spotify and run `python red_thread.py --once` to confirm "now playing" detection.
 
 ### 4. Run
 
@@ -154,7 +163,7 @@ The daemon writes `data/listening_state.json`:
 
 ```
 Layer 1: HEAR (always running, free)
-  Last.fm polling → track/artist/album → session detection → novelty score
+  ListenBrainz polling → track/artist/album → session detection → novelty score
   Every session gets this.
 
 Layer 2: CURIOSITY (opt-in, free — needs Genius API token)
@@ -220,7 +229,7 @@ Red Thread tracks per-track session appearances over a rolling week. When it det
 
 ### What Makes Sessions Interesting (skip detection)
 
-Last.fm only scrobbles a track if the user listened to **at least 50% of it or 4 minutes** (whichever comes first). Tracks under 30 seconds don't scrobble. So if a song shows up in the data, the user actually listened to it — skipped tracks are invisible. This isn't perfect engagement data, but it means every track in the state file represents real listening.
+Listen history only holds plays your music service counted as played, so quick skips usually never show up. (On the old Last.fm source the rule was explicit: at least 50% of a track or 4 minutes, and nothing under 30 seconds.) It isn't perfect engagement data, but every track in the history represents real listening.
 
 ---
 
@@ -249,10 +258,12 @@ All settings work as environment variables:
 
 | Variable | Default | What It Does |
 |----------|---------|-------------|
-| `LASTFM_API_KEY` | (required) | Your Last.fm API key |
-| `LASTFM_USERNAME` | (required) | Last.fm username to poll |
+| `RED_THREAD_SOURCE` | `listenbrainz` | `listenbrainz` (default) or `lastfm` |
+| `LISTENBRAINZ_USERNAME` | (required for ListenBrainz) | Your ListenBrainz username. No API key needed. |
+| `LASTFM_API_KEY` | (Last.fm only) | Your Last.fm API key (needs Last.fm Pro from 2026-12-01) |
+| `LASTFM_USERNAME` | (Last.fm only) | Last.fm username to poll |
 | `REDTHREAD_DIR` | `./data` | Where state/history/logs are stored |
-| `POLL_INTERVAL` | `15` | Seconds between Last.fm polls |
+| `POLL_INTERVAL` | `15` | Seconds between polls |
 | `SESSION_MODE` | `session` | `session` = group by listening gaps, `daily` = one session per day |
 | `SESSION_GAP` | `1800` | Seconds of silence = new session (30 min). Auto-set to 24h in daily mode. |
 | `IDLE_TIMEOUT` | `300` | Seconds without "now playing" = session ended (5 min). Auto-set to 1h in daily mode. |
@@ -287,10 +298,8 @@ Check your config: `python red_thread.py --config`
     </array>
     <key>EnvironmentVariables</key>
     <dict>
-        <key>LASTFM_API_KEY</key>
-        <string>your_key</string>
-        <key>LASTFM_USERNAME</key>
-        <string>your_username</string>
+        <key>LISTENBRAINZ_USERNAME</key>
+        <string>your_listenbrainz_username</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>
@@ -309,8 +318,7 @@ After=network.target
 
 [Service]
 Type=simple
-Environment=LASTFM_API_KEY=your_key
-Environment=LASTFM_USERNAME=your_username
+Environment=LISTENBRAINZ_USERNAME=your_listenbrainz_username
 ExecStart=/usr/bin/python3 /path/to/red_thread.py
 Restart=always
 RestartSec=10
@@ -330,8 +338,7 @@ CMD ["python", "red_thread.py"]
 
 ```bash
 docker run -d \
-  -e LASTFM_API_KEY=your_key \
-  -e LASTFM_USERNAME=your_username \
+  -e LISTENBRAINZ_USERNAME=your_listenbrainz_username \
   -v ./data:/data \
   -e REDTHREAD_DIR=/data \
   red-thread
@@ -343,7 +350,7 @@ docker run -d \
 
 The whole point is your agent reads the state file. Here's an example system prompt addition:
 
-> You have access to Red Thread at `data/listening_state.json`. It tracks what the user is currently listening to via Last.fm scrobbles. Check it when relevant — not every message, just when music might come up naturally.
+> You have access to Red Thread at `data/listening_state.json`. It tracks what the user is listening to on Spotify (through ListenBrainz). Check it when relevant — not every message, just when music might come up naturally.
 >
 > The file includes:
 > - **Novelty score** (0-100): how interesting the current session is
@@ -361,7 +368,7 @@ We built this for ourselves first. Here's what our full stack looks like so you 
 
 | Layer | What It Does | What We Use | Cost | You Need This? |
 |-------|-------------|-------------|------|----------------|
-| **Detection** | Know what's playing | Last.fm API polling | Free | Yes — this is the core |
+| **Detection** | Know what's playing | ListenBrainz API polling (Spotify connected there) | Free | Yes — this is the core |
 | **State file** | Agent reads current state | `listening_state.json` | Free | Yes — this is what your agent reads |
 | **Novelty scoring** | Rate sessions by interestingness | Built into the daemon | Free | Yes — included in this repo |
 | **Rolling history** | Track patterns over 14 days | `listening_history.json` | Free | Yes — included in this repo |
@@ -376,13 +383,22 @@ The daemon gives your agent awareness. What your agent *does* with that awarenes
 
 ---
 
-## How It Uses Last.fm
+## How It Reads ListenBrainz
 
-- Polls `user.getRecentTracks` endpoint (public, no OAuth required)
-- Only needs an API key and a username
-- Respects rate limits (one request every 15 seconds)
-- Works with any service that scrobbles to Last.fm (Spotify, YouTube Music, Apple Music, Tidal, local players, etc.)
-- No user authentication flow — reads public scrobble data only
+- Polls `GET /1/user/<username>/playing-now` and `GET /1/user/<username>/listens` (public data, no API key, no OAuth)
+- Only needs your ListenBrainz username
+- Two light requests every 15 seconds, well inside ListenBrainz's published rate limits
+- **Timing, measured on our own setup (Nov 2026):** "now playing" shows up live while Spotify plays; it can flicker off between songs, so a session only ends after `IDLE_TIMEOUT` (5 min) with nothing seen playing. Listen **history arrives about an hour late**, which is fine for novelty scoring but means "what did they just play?" fills in after the fact.
+- Occasionally ListenBrainz answers with an empty reply; the daemon logs it and simply tries again on the next poll.
+
+## Moving from Last.fm (existing setups)
+
+1. Make a ListenBrainz account and connect Spotify (Quick Start step 1). Optional: import your Last.fm history from ListenBrainz's settings so novelty scoring keeps your past.
+2. `git pull` this repo.
+3. Set `LISTENBRAINZ_USERNAME` (or add `"listenbrainz_username"` to `data/config.json`). Your old `LASTFM_*` settings are ignored unless you set `RED_THREAD_SOURCE=lastfm`.
+4. Restart the daemon and run `python red_thread.py --test`.
+
+Your existing `data/` files keep working; the new session fields are added as they're needed.
 
 ---
 

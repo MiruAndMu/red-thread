@@ -1,4 +1,4 @@
 {
-  "api_key": "your_lastfm_api_key",
-  "username": "your_lastfm_username"
+  "source": "listenbrainz",
+  "listenbrainz_username": "your_listenbrainz_username"
 }
